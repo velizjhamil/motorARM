@@ -53,5 +53,22 @@ def allowed_numbers(response: dict, extra_texts: list[str] | None = None) -> set
     return allowed
 
 
+_ENGLISH = {"the", "and", "with", "order", "you", "your", "of", "to", "is", "will", "probability",
+            "cost", "expected", "recommend", "should", "units", "on", "for", "it"}
+_SPANISH = {"el", "la", "de", "que", "y", "con", "pedir", "para", "es", "un", "una", "los", "las",
+            "por", "costo", "probabilidad", "recomiendo", "del", "se", "sin"}
+_WORD = re.compile(r"[a-záéíóúñü]+")
+
+
+def looks_spanish(text: str) -> bool:
+    """Cheap language check: more Spanish than English function words.
+    Words both languages use (such as "stock") are left out of both lists.
+    """
+    words = _WORD.findall(text.lower())
+    spanish = sum(word in _SPANISH for word in words)
+    english = sum(word in _ENGLISH for word in words)
+    return spanish > english
+
+
 def unknown_numbers(text: str, allowed: set[float]) -> list[str]:
     return [token for token in _NUMBER.findall(text) if round(parse_number(token), 4) not in allowed]

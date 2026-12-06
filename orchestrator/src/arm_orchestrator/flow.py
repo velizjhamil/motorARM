@@ -7,7 +7,7 @@ from typing import Callable
 
 from .catalog import CatalogItem, resolve_item
 from .engine_client import EngineClient
-from .erp import ERPClient, ItemState
+from .erp import ERPClient, ERPDataError, ERPUnavailableError, ItemState
 from .llm import LLMClient
 from .narrate import narrate
 
@@ -43,6 +43,11 @@ OUT_OF_SCOPE = "Por ahora solo puedo ayudarte con recomendaciones de reposición
 ASK_ITEM = "¿De qué artículo quieres saber?"
 LLM_DOWN = "No puedo interpretar tu consulta en este momento. Inténtalo de nuevo en unos minutos."
 ENGINE_DOWN ="El motor de decisiones no responde en este momento. Inténtalo de nuevo en unos minutos."
+ERP_DOWN = "No puedo consultar el ERP en este momento. Inténtalo de nuevo en unos minutos."
+ERP_DATA = (
+    "Faltan datos en el ERP para recomendar un pedido de {item} "
+    "(costos configurados o recepciones de compra con tiempo de entrega)."
+)
 _ENGINE_ERRORS = {
     "INSUFFICIENT_HISTORY": "No hay suficiente historial de ventas de {item} para recomendar un pedido.",
     "INFEASIBLE_CONSTRAINTS": "Las restricciones configuradas para {item} no permiten ningún pedido posible.",
@@ -107,7 +112,11 @@ class Orchestrator:
         if not query:
             return Reply("clarification", ASK_ITEM)
 
-        resolution = resolve_item(query, self.erp.list_items())
+        try:
+            catalog = self.erp.list_items()
+        except ERPUnavailableError:
+            return Reply("erp_unavailable", ERP_DOWN)
+        resolution = resolve_item(query, catalog)
         if resolution.status == "not_found":
             return Reply(
                 "not_found",
@@ -120,7 +129,14 @@ class Orchestrator:
             return Reply("clarification", f"Encontré varios artículos parecidos: {names}. ¿Cuál de ellos?")
 
         item = resolution.item
-        state = self.erp.get_item_state(item.item_id, self.today())
+        try:
+            state = self.erp.get_item_state(item.item_id, self.today())
+        except ERPUnavailableError:
+            return Reply("erp_unavailable", ERP_DOWN)
+        except ERPDataError as error:
+            return Reply(
+                "erp_data_error", ERP_DATA.format(item=item.item_name), detail={"erp_error": str(error)}
+            )
         request = build_engine_request(item, state, self.today())
         try:
             status, body = self.engine.evaluate_replenishment(request)

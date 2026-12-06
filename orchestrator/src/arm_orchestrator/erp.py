@@ -21,6 +21,14 @@ class ItemState:
     constraints: dict
 
 
+class ERPDataError(Exception):
+    """The ERP answered, but the data needed for a recommendation is missing or invalid."""
+
+
+class ERPUnavailableError(Exception):
+    """The ERP could not be reached or returned an unexpected error."""
+
+
 class ERPClient(Protocol):
     def list_items(self) -> list[CatalogItem]: ...
 
