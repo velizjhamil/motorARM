@@ -6,6 +6,10 @@ ERPNEXT_API_SECRET  API secret of the integration user
 ERPNEXT_COMPANY     optional; company whose default currency is used (default: first company)
 
 Nothing is estimated here: missing costs or lead time samples raise ERPDataError.
+
+Writes are limited to supervised drafts: a Material Request (Purchase) left at docstatus 0, keyed by
+`arm_request_id` so the same recommendation never creates two drafts, plus one audit row in the
+custom DocType `ARM Recommendation Log`. Nothing is ever submitted.
 """
 
 import json
@@ -33,6 +37,7 @@ CONSTRAINT_FIELDS = {
     "arm_min_service_level": "min_service_level",
 }
 _CLOSED_PO_STATUSES = ["Closed", "Completed", "Cancelled"]
+AUDIT_DOCTYPE = "ARM Recommendation Log"
 
 
 def load_dotenv(path: Path | None = None) -> None:
@@ -236,3 +241,131 @@ class ERPNextERP:
             if value not in (None, "", 0):
                 constraints[key] = float(value)
         return constraints
+
+    # --- supervised drafts and audit -------------------------------------------
+
+    def _post(self, path: str, payload: dict) -> dict:
+        try:
+            response = self.client.post(path, json=payload)
+        except httpx.HTTPError as error:
+            raise ERPUnavailableError(f"ERPNext unreachable: {error}") from error
+        if response.status_code >= 400:
+            raise ERPUnavailableError(f"ERPNext returned {response.status_code} for {path}")
+        try:
+            return response.json()["data"]
+        except (ValueError, KeyError) as error:
+            raise ERPUnavailableError(f"unexpected ERPNext response for {path}") from error
+
+    def _company_name(self) -> str:
+        if self.company:
+            return self.company
+        companies = self._list("Company", ["name"], [])
+        if not companies:
+            raise ERPDataError("ERPNext has no company")
+        return companies[0]["name"]
+
+    def _warehouse(self, company: str) -> str:
+        settings = self._get("/api/resource/Stock Settings/Stock Settings", not_found_ok=True) or {}
+        rows = self._list(
+            "Warehouse",
+            ["name", "warehouse_type"],
+            [["company", "=", company], ["is_group", "=", 0], ["disabled", "=", 0]],
+        )
+        names = [r["name"] for r in rows if r.get("warehouse_type") != "Transit"]
+        if not names:
+            raise ERPDataError(f"company {company} has no stock warehouse")
+        default = settings.get("default_warehouse")
+        return default if default in names else names[0]
+
+    def draft_url(self, name: str) -> str:
+        return f"{str(self.client.base_url).rstrip('/')}/app/material-request/{name}"
+
+    def logged_user(self) -> str:
+        try:
+            response = self.client.get("/api/method/frappe.auth.get_logged_user")
+        except httpx.HTTPError as error:
+            raise ERPUnavailableError(f"ERPNext unreachable: {error}") from error
+        if response.status_code >= 400:
+            raise ERPUnavailableError(f"ERPNext returned {response.status_code} for get_logged_user")
+        try:
+            user = response.json()["message"]
+        except (ValueError, KeyError) as error:
+            raise ERPUnavailableError("unexpected ERPNext response for get_logged_user") from error
+        if not user:
+            raise ERPUnavailableError("ERPNext returned no logged user")
+        return str(user)
+
+    def create_purchase_draft(
+        self, *, request_id: str, item_code: str, qty: float, schedule_date: date, today: date | None = None
+    ) -> dict:
+        """Return {"name", "url", "created"}; an existing draft for `request_id` is returned as is."""
+        existing = self._list("Material Request", ["name"], [["arm_request_id", "=", request_id]])
+        if existing:
+            name = existing[0]["name"]
+            return {"name": name, "url": self.draft_url(name), "created": False}
+        today = today or date.today()
+        schedule = max(schedule_date, today)
+        company = self._company_name()
+        warehouse = self._warehouse(company)
+        doc = self._post(
+            "/api/resource/Material Request",
+            {
+                "material_request_type": "Purchase",
+                "company": company,
+                "transaction_date": today.isoformat(),
+                "schedule_date": schedule.isoformat(),
+                "set_warehouse": warehouse,
+                "arm_request_id": request_id,
+                "docstatus": 0,
+                "items": [
+                    {
+                        "item_code": item_code,
+                        "qty": qty,
+                        "schedule_date": schedule.isoformat(),
+                        "warehouse": warehouse,
+                    }
+                ],
+            },
+        )
+        if doc.get("docstatus") not in (0, None):
+            raise ERPUnavailableError(f"ERPNext created {doc.get('name')} with docstatus {doc.get('docstatus')}")
+        return {"name": doc["name"], "url": self.draft_url(doc["name"]), "created": True}
+
+    def log_recommendation(
+        self,
+        *,
+        request_id: str,
+        item_code: str,
+        item_name: str,
+        option: dict,
+        currency: str,
+        engine_version: str,
+        material_request: str,
+        raw_payload: dict,
+    ) -> dict:
+        """Write one audit row per request_id (idempotent); approved_by is the ERPNext user of the API key."""
+        existing = self._list(AUDIT_DOCTYPE, ["name"], [["request_id", "=", request_id]])
+        if existing:
+            return {"name": existing[0]["name"], "created": False}
+        action = option.get("action", {})
+        metrics = option.get("metrics", {})
+        doc = self._post(
+            f"/api/resource/{AUDIT_DOCTYPE}",
+            {
+                "request_id": request_id,
+                "item_code": item_code,
+                "item_name": item_name,
+                "option_id": option.get("option_id"),
+                "recommended_qty": action.get("order_qty"),
+                "recommended_date": action.get("order_date"),
+                "currency": currency,
+                "expected_cost": metrics.get("expected_total_cost"),
+                "probability_no_stockout": metrics.get("probability_no_stockout"),
+                "engine_version": engine_version,
+                "approved_by": self.logged_user(),
+                "status": "Draft Created",
+                "material_request": material_request,
+                "raw_payload": json.dumps(raw_payload, ensure_ascii=False, sort_keys=True),
+            },
+        )
+        return {"name": doc["name"], "created": True}

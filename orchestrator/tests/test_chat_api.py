@@ -45,7 +45,9 @@ def test_chat_returns_non_recommendation_replies_without_an_item():
 def test_chat_does_not_leak_the_engine_payload():
     client = app_with(tool_call("Polietileno PE-200"), GOOD)
     body = client.post("/v1/chat", json={"message": "PE-200"}).json()
-    assert set(body) == {"kind", "text", "used_fallback", "item"}
+    assert set(body) == {"kind", "text", "used_fallback", "item", "recommendation"}
+    assert "engine_request" not in body["recommendation"]
+    assert "generated_at" not in body["recommendation"]
 
 
 def test_empty_or_oversized_messages_are_rejected():

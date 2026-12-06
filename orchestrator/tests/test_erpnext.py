@@ -237,3 +237,100 @@ def test_an_english_narration_falls_back_to_the_spanish_template():
     assert reply.kind == "recommendation"
     assert reply.used_fallback is True
     assert reply.text.startswith("Para Polietileno PE-200, recomiendo")
+
+
+# --- supervised drafts and audit ---------------------------------------------
+
+
+def write_client(existing_mr=(), existing_log=(), posted=None):
+    """Mock ERPNext for the write path; records every POST body in `posted`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = unquote(request.url.path)
+        if request.method == "POST":
+            body = json.loads(request.content)
+            posted.append((path, body))
+            name = "MAT-MR-2026-00001" if "Material Request" in path else "log-1"
+            return httpx.Response(200, json={"data": {**body, "name": name, "docstatus": 0}})
+        if path == "/api/method/frappe.auth.get_logged_user":
+            return httpx.Response(200, json={"message": "Administrator"})
+        resource = path.removeprefix("/api/resource/")
+        data = {
+            "Material Request": [{"name": n} for n in existing_mr],
+            "ARM Recommendation Log": [{"name": n} for n in existing_log],
+            "Company": [{"name": "Demo"}],
+            "Stock Settings/Stock Settings": {"default_warehouse": "Stores - D"},
+            "Warehouse": [{"name": "Transit - D", "warehouse_type": "Transit"}, {"name": "Stores - D"}],
+        }
+        if resource not in data:
+            return httpx.Response(404, json={})
+        return httpx.Response(200, json={"data": data[resource]})
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://erp.test")
+
+
+def test_create_purchase_draft_posts_an_unsubmitted_material_request():
+    posted = []
+    erp = ERPNextERP(write_client(posted=posted))
+    result = erp.create_purchase_draft(
+        request_id="r-1", item_code="PE-200", qty=350, schedule_date=date(2026, 12, 3), today=date(2026, 11, 28)
+    )
+    assert result == {
+        "name": "MAT-MR-2026-00001",
+        "url": "http://erp.test/app/material-request/MAT-MR-2026-00001",
+        "created": True,
+    }
+    [(path, body)] = posted
+    assert path == "/api/resource/Material Request"
+    assert body["material_request_type"] == "Purchase"
+    assert body["docstatus"] == 0
+    assert body["arm_request_id"] == "r-1"
+    assert body["items"] == [
+        {"item_code": "PE-200", "qty": 350, "schedule_date": "2026-12-03", "warehouse": "Stores - D"}
+    ]
+
+
+def test_create_purchase_draft_never_schedules_in_the_past():
+    posted = []
+    ERPNextERP(write_client(posted=posted)).create_purchase_draft(
+        request_id="r-1", item_code="PE-200", qty=10, schedule_date=date(2026, 11, 1), today=date(2026, 11, 28)
+    )
+    assert posted[0][1]["schedule_date"] == "2026-11-28"
+
+
+def test_create_purchase_draft_is_idempotent_by_request_id():
+    posted = []
+    erp = ERPNextERP(write_client(existing_mr=["MAT-MR-OLD"], posted=posted))
+    result = erp.create_purchase_draft(request_id="r-1", item_code="PE-200", qty=350, schedule_date=date(2026, 12, 3))
+    assert result == {"name": "MAT-MR-OLD", "url": "http://erp.test/app/material-request/MAT-MR-OLD", "created": False}
+    assert posted == []
+
+
+def test_log_recommendation_writes_the_audit_row_with_the_logged_user():
+    posted = []
+    option = {
+        "option_id": "opt-1",
+        "action": {"type": "order", "order_qty": 350, "order_date": "2026-12-03"},
+        "metrics": {"probability_no_stockout": 0.92, "expected_total_cost": 4100, "probability_overstock": 0.08},
+    }
+    ERPNextERP(write_client(posted=posted)).log_recommendation(
+        request_id="r-1", item_code="PE-200", item_name="Polietileno PE-200", option=option, currency="USD",
+        engine_version="1.0.0", material_request="MAT-MR-2026-00001", raw_payload={"a": 1},
+    )
+    [(path, body)] = posted
+    assert path == "/api/resource/ARM Recommendation Log"
+    assert body["approved_by"] == "Administrator"
+    assert (body["recommended_qty"], body["recommended_date"]) == (350, "2026-12-03")
+    assert (body["expected_cost"], body["probability_no_stockout"]) == (4100, 0.92)
+    assert body["material_request"] == "MAT-MR-2026-00001"
+    assert json.loads(body["raw_payload"]) == {"a": 1}
+
+
+def test_log_recommendation_is_idempotent_by_request_id():
+    posted = []
+    result = ERPNextERP(write_client(existing_log=["log-old"], posted=posted)).log_recommendation(
+        request_id="r-1", item_code="PE-200", item_name="x", option={}, currency="USD",
+        engine_version="1.0.0", material_request="M", raw_payload={},
+    )
+    assert result == {"name": "log-old", "created": False}
+    assert posted == []

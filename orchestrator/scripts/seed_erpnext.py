@@ -1,6 +1,7 @@
 """Seed a local ERPNext with the motorARM pilot items and 18 weeks of real history.
 
-Idempotent: custom fields, supplier and items are created only if missing, and the history
+Idempotent: custom fields, the `ARM Recommendation Log` custom DocType (audit of approved drafts),
+supplier and items are created only if missing, and the history
 (purchase cycles + weekly issues) is created only for items that have none yet.
 
 Usage (reads ERPNEXT_URL / ERPNEXT_API_KEY / ERPNEXT_API_SECRET / ERPNEXT_COMPANY, or the repo .env;
@@ -98,6 +99,44 @@ def ensure_custom_fields(erp: ERP) -> None:
             "unique": 1,
             "read_only": 1,
             "insert_after": "material_request_type",
+        },
+    )
+
+
+AUDIT_DOCTYPE = "ARM Recommendation Log"
+AUDIT_FIELDS = [
+    {"fieldname": "request_id", "label": "Request ID", "fieldtype": "Data", "unique": 1, "reqd": 1, "in_list_view": 1},
+    {"fieldname": "item_code", "label": "Item Code", "fieldtype": "Link", "options": "Item", "in_list_view": 1},
+    {"fieldname": "item_name", "label": "Item Name", "fieldtype": "Data"},
+    {"fieldname": "option_id", "label": "Option ID", "fieldtype": "Data"},
+    {"fieldname": "recommended_qty", "label": "Recommended Qty", "fieldtype": "Float"},
+    {"fieldname": "recommended_date", "label": "Recommended Date", "fieldtype": "Date"},
+    {"fieldname": "currency", "label": "Currency", "fieldtype": "Data"},
+    {"fieldname": "expected_cost", "label": "Expected Operating Cost", "fieldtype": "Float"},
+    {"fieldname": "probability_no_stockout", "label": "Probability No Stockout", "fieldtype": "Float"},
+    {"fieldname": "engine_version", "label": "Engine Version", "fieldtype": "Data"},
+    {"fieldname": "approved_by", "label": "Approved By", "fieldtype": "Data", "in_list_view": 1},
+    {"fieldname": "status", "label": "Status", "fieldtype": "Data", "in_list_view": 1},
+    {"fieldname": "material_request", "label": "Material Request", "fieldtype": "Link", "options": "Material Request"},
+    {"fieldname": "raw_payload", "label": "Raw Payload", "fieldtype": "Long Text"},
+]
+
+
+def ensure_audit_doctype(erp: ERP) -> None:
+    erp.ensure(
+        "DocType",
+        AUDIT_DOCTYPE,
+        {
+            "name": AUDIT_DOCTYPE,
+            "module": "Stock",
+            "custom": 1,
+            "autoname": "hash",
+            "track_changes": 1,
+            "fields": AUDIT_FIELDS,
+            "permissions": [
+                {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 1},
+                {"role": "Stock Manager", "read": 1, "create": 1},
+            ],
         },
     )
 
@@ -209,6 +248,8 @@ def main() -> None:
     erp = ERP()
     print("custom fields")
     ensure_custom_fields(erp)
+    print("audit doctype")
+    ensure_audit_doctype(erp)
     company, warehouse = company_and_warehouse(erp)
     print(f"items ({company}, {warehouse})")
     ensure_items(erp)
