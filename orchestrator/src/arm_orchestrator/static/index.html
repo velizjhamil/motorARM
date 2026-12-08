@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARM - Asistente de reposición inteligente</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="Panel lateral">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="4" y="5" width="24" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.75"/>
+        <rect x="4" y="5" width="15" height="5" rx="1.5" fill="#1F4FD1"/>
+        <rect x="4" y="13.5" width="24" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.75"/>
+        <rect x="4" y="22" width="24" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.75"/>
+      </svg>
+      <div>
+        <div class="brand-name">ARM</div>
+        <div class="brand-sub">Asistente de reposición inteligente</div>
+      </div>
+      <button type="button" class="menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="erp-links" aria-label="Enlaces de ERPNext">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+    <div class="conn-wrap">
+      <span class="conn conn--checking" id="conn" role="status"><span class="conn-dot" aria-hidden="true"></span><span id="conn-text">Verificando conexión…</span></span>
+      <span class="conn-sub" id="conn-sub" hidden>Borradores desactivados</span>
+    </div>
+    <nav class="erp-links" id="erp-links" aria-labelledby="erp-links-title">
+      <h2 class="side-h" id="erp-links-title">Abrir en ERPNext</h2>
+    </nav>
+    <section class="demo" aria-labelledby="demo-title">
+      <h2 class="side-h" id="demo-title">Pruebe una consulta</h2>
+      <div class="demo-list" id="demo-list"></div>
+    </section>
+    <p class="sidebar-foot">Los pedidos quedan en borrador para revisión humana.</p>
+  </aside>
+  <main class="main">
+    <div class="log" id="log" aria-live="polite">
+      <p class="empty" id="empty">Elija una consulta de la izquierda o escriba qué hacer con un artículo.</p>
+    </div>
+    <form class="composer" id="form">
+      <label class="sr-only" for="message">Consulta</label>
+      <input id="message" maxlength="1000" autocomplete="off" required placeholder="Escriba su consulta, por ejemplo: ¿Qué hago con el PE-200?">
+      <button type="submit" class="btn btn--primary" id="send">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2-6-8-2z"/></svg>
+        <span>Consultar</span>
+      </button>
+    </form>
+  </main>
+</div>
+<dialog class="confirm" id="confirm" aria-labelledby="confirm-title">
+  <form method="dialog" class="confirm-panel" id="confirm-form">
+    <h2 id="confirm-title">Crear borrador de solicitud de material</h2>
+    <dl class="confirm-facts" id="confirm-facts"></dl>
+    <p class="confirm-note">Se creará solo un borrador en ERPNext. No se envía ninguna compra.</p>
+    <div class="confirm-actions">
+      <button type="button" class="btn btn--ghost" id="confirm-cancel">Cancelar</button>
+      <button type="button" class="btn btn--primary" id="confirm-ok">Crear borrador</button>
+    </div>
+  </form>
+</dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>

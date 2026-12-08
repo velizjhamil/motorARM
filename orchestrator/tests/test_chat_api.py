@@ -65,7 +65,8 @@ def test_health_does_not_need_the_orchestrator_or_the_llm():
 
 
 def test_the_chat_page_is_served():
-    response = app_with().get("/")
+    client = app_with()
+    response = client.get("/")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "/v1/chat" in response.text
+    assert "/v1/chat" in response.text + client.get("/static/app.js").text

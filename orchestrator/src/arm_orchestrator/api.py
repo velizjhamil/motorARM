@@ -7,10 +7,12 @@ can only be created for an option the engine really produced, and only after a h
 import threading
 from collections import OrderedDict
 from datetime import date
+from pathlib import Path
 from typing import Annotated, Callable
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StringConstraints
 
 from .erp import ERPDataError, ERPUnavailableError
@@ -27,192 +29,7 @@ RECOMMENDATION_KEYS = (
     "warnings",
 )
 
-PAGE = """<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ARM - Asistente de reposición</title>
-<style>
-  body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d2430; }
-  header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
-  .provider { font-size: .85rem; padding: .2rem .6rem; border-radius: 999px; background: #eef2f7; }
-  .provider.erpnext { background: #e3f4e8; color: #14532d; }
-  #log { border: 1px solid #ccc; border-radius: 8px; padding: .75rem; min-height: 12rem; }
-  .you { color: #045; margin: .5rem 0; font-weight: 600; }
-  .arm { margin: .5rem 0 1rem; white-space: pre-wrap; }
-  .meta { color: #666; font-size: .8rem; }
-  .card { border: 1px solid #d5dbe3; border-radius: 8px; padding: .75rem; margin: .25rem 0 1.25rem; background: #fafbfc; }
-  .card h3 { margin: 0 0 .4rem; font-size: 1rem; }
-  .facts { font-size: .85rem; color: #333; margin: .2rem 0; }
-  .badge { display: inline-block; font-size: .75rem; padding: .1rem .5rem; margin: .2rem .3rem .2rem 0; border-radius: 4px; background: #fff3cd; color: #7a4d00; border: 1px solid #f0d58a; }
-  table { width: 100%; border-collapse: collapse; margin-top: .5rem; font-size: .85rem; }
-  th, td { text-align: left; padding: .35rem .4rem; border-bottom: 1px solid #e3e7ec; }
-  tr.recommended { background: #e8f1ff; font-weight: 600; }
-  .note { font-size: .78rem; color: #555; margin-top: .4rem; }
-  .draft { font-size: .8rem; }
-  .draft a { display: block; margin-top: .2rem; }
-  .error { color: #a40000; }
-  form { display: flex; gap: .5rem; margin-top: 1rem; }
-  input { flex: 1; padding: .5rem; }
-</style>
-</head>
-<body>
-<header>
-  <h1>ARM</h1>
-  <span id="provider" class="provider">ERP: ...</span>
-</header>
-<p>Pregunta qué hacer con un artículo del inventario.</p>
-<div id="log" aria-live="polite"></div>
-<form id="form">
-  <input id="message" maxlength="1000" autocomplete="off" placeholder="¿Qué hago con el polietileno PE-200?" required>
-  <button type="submit">Enviar</button>
-</form>
-<script>
-const log = document.getElementById("log");
-const WARNINGS = {
-  SHORT_HISTORY: "Historial corto",
-  MAX_STOCK_BLOCKS_ORDERS: "El stock máximo bloquea pedidos",
-  SERVICE_LEVEL_NOT_ACHIEVABLE: "Nivel de servicio no alcanzable",
-};
-const METHODS = {flat: "plano", trend: "tendencia", seasonal: "estacional", "trend+seasonal": "tendencia + estacional"};
-
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-function add(cls, text, meta) {
-  const row = el("div", cls, text);
-  if (meta) row.appendChild(el("div", "meta", meta));
-  log.appendChild(row);
-  return row;
-}
-function pct(value) { return (value * 100).toFixed(1) + " %"; }
-function money(value, currency) { return Number(value).toFixed(2) + " " + currency; }
-
-async function loadProvider() {
-  const badge = document.getElementById("provider");
-  try {
-    const info = await (await fetch("/v1/info")).json();
-    badge.textContent = "ERP: " + info.erp_provider;
-    draftsEnabled = Boolean(info.drafts_enabled);
-    if (info.erp_provider === "ERPNext") badge.classList.add("erpnext");
-  } catch (error) {
-    badge.textContent = "ERP: desconocido";
-  }
-}
-
-async function createDraft(rec, option, cell, button) {
-  const action = option.action;
-  const question = "¿Confirmas crear un borrador de Solicitud de Material en ERPNext por "
-    + action.order_qty + " " + rec.uom + " de " + rec.item_name + " para el " + action.order_date
-    + "? Quedará en borrador para revisión humana; no se envía ninguna compra.";
-  if (!window.confirm(question)) return;
-  button.disabled = true;
-  button.textContent = "Creando...";
-  try {
-    const response = await fetch("/v1/drafts", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({request_id: rec.request_id, option_id: option.option_id, confirmed: true}),
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      button.disabled = false;
-      button.textContent = "Crear borrador en ERPNext";
-      cell.appendChild(el("div", "error", (body && body.detail) || "No pude crear el borrador."));
-      return;
-    }
-    button.textContent = body.created ? "Borrador creado" : "Borrador ya existía";
-    for (const other of cell.closest("table").querySelectorAll("button")) other.disabled = true;
-    const link = el("a", null, "Abrir " + body.material_request + " en ERPNext");
-    link.href = body.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    cell.appendChild(link);
-  } catch (error) {
-    button.disabled = false;
-    button.textContent = "Crear borrador en ERPNext";
-    cell.appendChild(el("div", "error", "No pude conectar con el servicio."));
-  }
-}
-
-function renderCard(item, rec) {
-  const card = el("div", "card");
-  card.appendChild(el("h3", null, item.item_name + " (" + item.item_id + ")"));
-  const a = rec.assumptions || {};
-  card.appendChild(el("div", "facts", "Unidad: " + rec.uom + " · Moneda: " + rec.currency
-    + " · Motor v" + rec.engine_version));
-  card.appendChild(el("div", "facts", "Horizonte: " + a.horizon_weeks + " semanas · Pronóstico: "
-    + (METHODS[a.forecast_method] || a.forecast_method || "n/d") + " · Demanda semanal media: "
-    + a.forecast_weekly_demand_mean + " " + rec.uom + " (p10 " + a.forecast_weekly_demand_p10
-    + ", p90 " + a.forecast_weekly_demand_p90 + ") · Historial: " + a.history_weeks
-    + " semanas · Entrega media: " + a.lead_time_days_mean + " días"));
-  for (const code of rec.warnings || []) {
-    card.appendChild(el("span", "badge", (WARNINGS[code] || code) + " (" + code + ")"));
-  }
-  const table = el("table");
-  const head = el("tr");
-  for (const title of ["Opción", "Acción", "Cantidad", "Fecha", "Prob. sin quiebre", "Costo operativo esperado", ""]) {
-    head.appendChild(el("th", null, title));
-  }
-  table.appendChild(head);
-  const options = [...rec.options].sort((x, y) => x.rank - y.rank);
-  for (const option of options) {
-    const isOrder = option.action.type === "order";
-    const row = el("tr", option.option_id === rec.recommended_option_id ? "recommended" : null);
-    row.appendChild(el("td", null, option.option_id + (option.option_id === rec.recommended_option_id ? " (recomendada)" : "")));
-    row.appendChild(el("td", null, isOrder ? "Pedir" : "No pedir"));
-    row.appendChild(el("td", null, isOrder ? option.action.order_qty + " " + rec.uom : "-"));
-    row.appendChild(el("td", null, isOrder ? option.action.order_date : "-"));
-    row.appendChild(el("td", null, pct(option.metrics.probability_no_stockout)));
-    row.appendChild(el("td", null, money(option.metrics.expected_total_cost, rec.currency)));
-    const cell = el("td", "draft");
-    if (isOrder && rec.drafts_enabled) {
-      const button = el("button", null, "Crear borrador en ERPNext");
-      button.type = "button";
-      button.addEventListener("click", () => createDraft({...rec, item_name: item.item_name}, option, cell, button));
-      cell.appendChild(button);
-    }
-    row.appendChild(cell);
-    table.appendChild(row);
-  }
-  card.appendChild(table);
-  card.appendChild(el("div", "note", "El costo operativo esperado incluye emisión del pedido, mantenimiento "
-    + "de inventario y faltantes; excluye el costo de compra de la mercadería."));
-  log.appendChild(card);
-}
-
-let draftsEnabled = false;
-loadProvider();
-
-document.getElementById("form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.getElementById("message");
-  const message = input.value.trim();
-  if (!message) return;
-  add("you", message);
-  input.value = "";
-  try {
-    const response = await fetch("/v1/chat", {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({message}),
-    });
-    const body = await response.json();
-    if (!response.ok) { add("arm", "No pude procesar el mensaje."); return; }
-    const meta = [body.kind, body.used_fallback ? "respuesta de plantilla" : null].filter(Boolean).join(" · ");
-    add("arm", body.text, meta);
-    if (body.recommendation && body.item) {
-      renderCard(body.item, {...body.recommendation, drafts_enabled: draftsEnabled});
-    }
-  } catch (error) {
-    add("arm", "No pude conectar con el servicio.");
-  }
-});
-</script>
-</body>
-</html>
-"""
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 class ChatRequest(BaseModel):
@@ -344,6 +161,8 @@ def create_app(get_orchestrator: Callable[[], Orchestrator], erp_provider: str =
 
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:
-        return PAGE
+        return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     return app

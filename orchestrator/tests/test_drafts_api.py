@@ -174,7 +174,7 @@ def test_erp_failure_maps_to_502():
 def test_info_reports_the_provider_and_page_has_the_draft_flow():
     client, _ = setup()
     assert client.get("/v1/info").json() == {"erp_provider": "ERPNext", "drafts_enabled": True}
-    page = client.get("/").text
+    page = client.get("/").text + client.get("/static/app.js").text
     for needle in ("/v1/drafts", "Crear borrador en ERPNext", "confirm(", "excluye el costo de compra", "textContent"):
         assert needle in page
     assert "innerHTML" not in page
